@@ -1,3 +1,10 @@
 Using device: cpu
 
 === Evaluating sigma = 25 ===
+
+Saved per-image CSV : data/processed/eval_results/per_image_results.csv
+Saved summary CSV   : data/processed/eval_results/summary_metrics.csv
+Saved chart         : data/processed/eval_results/bleu_comparison.png
+Saved chart         : data/processed/eval_results/latency_comparison.png
+Saved chart         : data/processed/eval_results/dncnn_restoration_quality.png
+Saved chart         : data/processed/eval_results/quality_vs_sigma_curves.png
