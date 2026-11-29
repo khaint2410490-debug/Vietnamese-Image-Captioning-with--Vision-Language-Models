@@ -1,19 +1,23 @@
 import argparse
+import sys
 import time
 from pathlib import Path
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import torch
 from PIL import Image
-from torchvision.transforms.functional import to_tensor
 
 from evaluation.denoise_metrics import compute_psnr_ssim
 from evaluation.evaluation import corpus_bleu, tokenize_reference
 from evaluation.generate_caption import load_model
 from model.captioning.image_captioning import ImageCaptioningModel
 from model.denoising.dncnn import DnCNN
+from preprocessing.dataset import image_to_unit_tensor, normalize_imagenet_batch
 from preprocessing.noise_generator import add_gaussian_noise
 from preprocessing.tokenizer import Tokenizer
 from project_paths import IMAGES_DIR, VOCAB_PATH, WEIGHTS_PATH
@@ -40,9 +44,9 @@ def parse_args():
 # =====================================================================
 
 def load_image_tensor(image_path: str, device: torch.device) -> torch.Tensor:
-    """Loads an image from disk as a float tensor in [0.0, 1.0] with shape (3, H, W)."""
+    """Loads a resized RGB image as a float tensor in [0.0, 1.0]."""
     with Image.open(image_path) as img:
-        tensor = to_tensor(img.convert("RGB"))
+        tensor = image_to_unit_tensor(img)
     return tensor.to(device)
 
 
@@ -85,7 +89,7 @@ def load_end2end_model(weights_path: Path, device: torch.device) -> ImageCaption
 def score_caption(ref_captions: list[str], predicted_caption: str) -> dict[str, float]:
     """Computes BLEU-1..4 for a predicted caption against human reference captions."""
     ref_tokens = [[tokenize_reference(c) for c in ref_captions]]
-    hyp_tokens = [predicted_caption.lower().split()]
+    hyp_tokens = [tokenize_reference(predicted_caption)]
     return corpus_bleu(ref_tokens, hyp_tokens)
 
 
@@ -256,7 +260,9 @@ def main():
 
             # --- Model 1: Baseline (noisy image -> base caption model) ---
             t0 = time.perf_counter()
-            base_cap = base_model.generate_caption_text(noisy_tensor)
+            base_cap = base_model.generate_caption_text(
+                normalize_imagenet_batch(noisy_tensor)
+            )
             base_ms = (time.perf_counter() - t0) * 1000.0
             base_bleu = score_caption(ref_captions, base_cap)
             all_rows.append({
@@ -275,15 +281,15 @@ def main():
 
             # --- Model 2: Pipeline_DnCNN (noisy -> DnCNN denoise -> base caption model) ---
             if dncnn_model is not None:
-                # --- Model 2: Pipeline_DnCNN (noisy -> DnCNN denoise -> base caption model) ---
-            if dncnn_model is not None:
                 t0 = time.perf_counter()
                 was_3d = noisy_tensor.ndim == 3
                 dncnn_input = noisy_tensor.unsqueeze(0) if was_3d else noisy_tensor
                 denoised_tensor = dncnn_model.denoise(dncnn_input)
                 if was_3d and denoised_tensor.ndim == 4 and denoised_tensor.size(0) == 1:
                     denoised_tensor = denoised_tensor.squeeze(0)
-                p1_cap = base_model.generate_caption_text(denoised_tensor)
+                p1_cap = base_model.generate_caption_text(
+                    normalize_imagenet_batch(denoised_tensor)
+                )
                 p1_ms = (time.perf_counter() - t0) * 1000.0
                 denoise_scores = compute_psnr_ssim(clean_tensor, denoised_tensor)
                 p1_bleu = score_caption(ref_captions, p1_cap)
@@ -304,7 +310,9 @@ def main():
             # --- Model 3: End2End_FineTuned (noisy image -> fine-tuned caption model) ---
             if e2e_model is not None:
                 t0 = time.perf_counter()
-                p2_cap = e2e_model.generate_caption_text(noisy_tensor)
+                p2_cap = e2e_model.generate_caption_text(
+                    normalize_imagenet_batch(noisy_tensor)
+                )
                 p2_ms = (time.perf_counter() - t0) * 1000.0
                 p2_bleu = score_caption(ref_captions, p2_cap)
                 all_rows.append({

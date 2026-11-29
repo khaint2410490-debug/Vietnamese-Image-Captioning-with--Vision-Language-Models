@@ -21,9 +21,7 @@ if not __package__:
 
 from model.captioning.image_captioning import ImageCaptioningModel
 from preprocessing.tokenizer import DEFAULT_VOCAB_PATH, Tokenizer
-from project_paths import CAPTIONS_PATH, WEIGHTS_PATH
-
-CHECKPOINT_TIMESTAMP_TOLERANCE_SECONDS = 1.0
+from project_paths import WEIGHTS_PATH
 
 def load_model(
     weights_path: str | Path = WEIGHTS_PATH,
@@ -44,19 +42,6 @@ def load_model(
         raise FileNotFoundError(f"Không tìm thấy file từ điển: {vocab_file}")
     if not weights_file.is_file():
         raise FileNotFoundError(f"Không tìm thấy file weight: {weights_file}")
-    if CAPTIONS_PATH.is_file():
-        latest_data_time = max(
-            CAPTIONS_PATH.stat().st_mtime,
-            vocab_file.stat().st_mtime,
-        )
-        if (
-            weights_file.stat().st_mtime + CHECKPOINT_TIMESTAMP_TOLERANCE_SECONDS
-            < latest_data_time
-        ):
-            raise RuntimeError(
-                "Checkpoint cũ hơn captions hoặc vocabulary. "
-                "Hãy chạy lại main.py để huấn luyện mô hình bằng dữ liệu mới."
-            )
 
     tokenizer = Tokenizer.load(str(vocab_file))
     model = ImageCaptioningModel(
