@@ -49,13 +49,17 @@ flowchart TD
 
 ### Thứ tự chạy
 
-`main.py` hiện gọi `train_baseline()` trước, sau đó chạy
-`train_noisy_approaches()`:
+`main.py` hiện chỉ gọi `train_noisy_approaches()`; `train_baseline()` được định
+nghĩa riêng nhưng không được gọi từ `main()`. Trước khi chạy `main.py`, cần có
+`train.csv`, `validation.csv` và `tokenizer.json`. Baseline checkpoint không
+phải prerequisite cho `main.py`; checkpoint này cần cho benchmark và nhánh
+DnCNN + baseline khi suy luận.
 
-1. Chia dữ liệu và tạo vocabulary; huấn luyện captioner baseline trên ảnh sạch.
-2. Sinh ảnh nhiễu theo `NOISE_LEVEL`, lưu ảnh và map riêng theo mức.
+1. Nếu cần tạo các artifact baseline từ đầu, gọi riêng `train_baseline()`. Hàm
+   này chia dữ liệu, tạo vocabulary và train captioner trên ảnh sạch.
+2. Chạy `python main.py` để sinh ảnh nhiễu theo `NOISE_LEVEL`, lưu ảnh và map.
 3. Huấn luyện DnCNN trên cặp ảnh sạch/nhiễu.
-4. Huấn luyện captioner mới trực tiếp trên ảnh nhiễu. Captioner này dùng CNN
+4. Huấn luyện captioner mới trực tiếp trên ảnh nhiễu. Captioner dùng CNN
    pretrained ImageNet nhưng không nạp checkpoint captioner baseline.
 
 Các tiện ích chấm điểm tập test và benchmark ở `evaluation/` chạy riêng, không
@@ -130,7 +134,8 @@ Tương tự với mức 15 và 50. Map ghi tên ảnh, đường dẫn sạch/n
 
 Các giá trị dưới đây được đọc từ `main.py`; đây là **cấu hình hiện tại trong
 source**, không khẳng định mọi checkpoint hiện có đều được tạo bằng chính xác
-cấu hình này.
+cấu hình này. Baseline là cấu hình của hàm `train_baseline()` và không chạy
+khi gọi `python main.py`.
 
 ### Baseline ảnh sạch
 
@@ -199,9 +204,19 @@ cũng tính PSNR/SSIM so với ảnh sạch.
 - BLEU theo từng ảnh.
 - Teacher-forcing loss và perplexity.
 
-`evaluation/benchmark.v2.py` so baseline, DnCNN + baseline và captioner noisy;
-ngoài BLEU, nó ghi thời gian suy luận theo pipeline và PSNR/SSIM cho ảnh đầu
-ra của DnCNN.
+`evaluation/benchmark.v7.py` là phiên bản benchmark cuối. Nó so captioner
+baseline chạy trực tiếp trên ảnh nhiễu, DnCNN + baseline và captioner noisy;
+ghi BLEU theo ảnh, latency và PSNR/SSIM cho ảnh đầu ra DnCNN, đồng thời xuất
+CSV và biểu đồ.
+
+Chạy từ thư mục gốc, ví dụ:
+
+```powershell
+python evaluation\benchmark.v7.py --sigmas 15 25 50
+```
+
+Mặc định kết quả được lưu trong `data/processed/eval_results/`. Có thể đổi test
+CSV hoặc thư mục kết quả bằng `--test_csv` và `--output_dir`.
 
 ### Ảnh khử nhiễu
 
@@ -212,13 +227,14 @@ ra của DnCNN.
 
 - Dùng cùng `test.csv`, cùng các ảnh và cùng mức nhiễu cho các nhánh.
 - Dùng đúng baseline checkpoint và vocabulary tương ứng.
-- Đặt `NOISE_LEVEL` trong benchmark khớp với mức checkpoint/ảnh nhiễu.
+- Chỉ định cùng một sigma cho ảnh nhiễu và checkpoint tương ứng.
 - Không chọn checkpoint hoặc điều chỉnh tham số dựa trên test.
 - Ghi lại seed, cấu hình, checkpoint và kết quả cho mỗi lần chạy.
 
-Hiện cấu hình `main.py` đặt sigma 50, trong khi hằng `NOISE_LEVEL` ở đầu
-`evaluation/benchmark.v2.py` đang là `"25"`; cần đồng bộ trước khi benchmark
-muốn so sánh sigma 50.
+Trong v7, `--sigmas` điều khiển cả sigma của nhiễu tổng hợp lẫn tên checkpoint
+DnCNN/end-to-end được tìm kiếm. Baseline checkpoint được dùng chung; DnCNN và
+end-to-end cần checkpoint cho từng sigma muốn so sánh. Dùng
+`--sigmas 15 25 50` để chạy các mức hiện có đủ checkpoint.
 
 ## 6. Kết quả và trạng thái tính đến lần lập tài liệu
 
@@ -272,29 +288,38 @@ baseline hiện có. Đây cũng là trung bình BLEU từng ảnh, không phả
 
 ### 6.4. Benchmark và lịch sử phát triển
 
-- Hiện chưa có `benchmark_comparison.csv` trong `data/processed/`; vì thế chưa
-  có bảng kết quả benchmark lưu được để khẳng định nhánh nào thắng.
-- Trong các lần làm việc trước, smoke test inference baseline và DnCNN đã chạy
-  được khi checkpoint end-to-end chưa có; sau đó workspace đã có checkpoint
-  end-to-end theo sigma 15/25/50.
-- Các thay đổi đã hoàn tất trong quá trình phát triển gồm: sửa benchmark dùng
-  inference/checkpoint thật, sửa xử lý `data_range` PSNR/SSIM, bỏ CLI riêng
-  khỏi một số tiện ích, tích hợp huấn luyện các nhánh vào `main.py`, chuẩn hóa
-  tên checkpoint theo sigma và tách map noise theo sigma.
+- Báo cáo hiện có tại `data/processed/eval_results/` được chạy trên 809 ảnh test
+  ở sigma 25. Các số dưới đây là BLEU trung bình theo ảnh, không phải BLEU corpus:
+
+| Pipeline | BLEU-1 | BLEU-2 | BLEU-3 | BLEU-4 |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 0.4713 | 0.3124 | 0.2110 | 0.1276 |
+| DnCNN + baseline | 0.4707 | 0.3091 | 0.2061 | 0.1210 |
+| Captioner end-to-end | 0.4423 | 0.2802 | 0.1781 | 0.1043 |
+
+- Trên cùng báo cáo sigma 25, DnCNN có PSNR trung bình 22.0436 dB và SSIM
+  0.5084. Đây là chất lượng ảnh khôi phục, không phải điểm caption.
+- Chỉ có một mức sigma được lưu trong báo cáo này; chưa đủ để kết luận về xu
+  hướng theo sigma. Latency không được dùng làm kết luận hiệu năng vì benchmark
+  chưa đồng bộ CUDA trước/sau phép đo và CSV không ghi thiết bị.
+- V7 là phiên bản benchmark cuối được dùng trong tài liệu này; các phiên bản
+  benchmark trước đó không được mô tả riêng.
+- Các thay đổi pipeline đã hoàn tất gồm: chuẩn hóa input benchmark theo
+  preprocessing, thống nhất tokenizer BLEU, nạp DnCNN từ checkpoint dạng gói,
+  tách map noise theo sigma và xuất báo cáo CSV/biểu đồ.
 - Bộ test tự động từng chạy đạt 16 tests trong giai đoạn phát triển nhưng đã
   được xóa khỏi workspace theo yêu cầu. Vì vậy repository hiện không còn các
   regression test đó.
 
 ## 7. Hạn chế và bước tiếp theo
 
-1. Chạy benchmark v2 trên cùng test set cho cả ba nhánh ở từng sigma; lưu kết
-   quả và cấu hình để tạo phép so sánh có thể kiểm chứng.
-2. Nâng cấp benchmark để tính BLEU corpus riêng cho từng nhánh và lưu metadata
-   gồm checkpoint, noise level, seed, split, thiết bị và thời gian.
+1. Chạy benchmark v7 trên cùng test set cho cả ba nhánh ở sigma 15, 25 và 50;
+   ghi lại cấu hình, checkpoint và thiết bị để phép so sánh có thể tái lập.
+2. Lưu metadata gồm checkpoint, noise level, seed, split và thiết bị cùng báo
+   cáo benchmark.
 3. Lưu history train/validation của captioner theo checkpoint; hiện history
    Phương án 2 được trả về nhưng `main.py` không lưu ra file.
 4. Xác nhận `evaluation.csv` hiện tại được tạo bởi checkpoint nào; nếu không
    truy được nguồn, tạo lại từ model đã chọn và ghi metadata.
-5. Đồng bộ `NOISE_LEVEL` của benchmark với mức model cần đánh giá.
-6. Nếu muốn khẳng định độ bền với nhiễu ngoài mức train, tạo test riêng ở các
+5. Nếu muốn khẳng định độ bền với nhiễu ngoài mức train, tạo test riêng ở các
    mức chưa dùng trong train và không dùng tập đó để chọn checkpoint.

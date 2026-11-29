@@ -56,22 +56,37 @@ nhiễu tương ứng. Không dùng tập test để huấn luyện hay chọn c
 ## Quy trình huấn luyện
 
 Chuẩn bị `data/raw/captions.csv` và ảnh trong `data/raw/Images/`, sau đó chỉ cần
-chạy từ thư mục gốc:
+chạy các bước từ thư mục gốc.
+
+`main.py` hiện chỉ train hai nhánh noisy-captioning; file này không tự chia dữ
+liệu, tạo vocabulary hay train baseline. Trước khi chạy, cần có:
+
+- `data/processed/train.csv` và `data/processed/validation.csv`
+- `data/vocabulary/tokenizer.json`
+
+`data/processed/caption_weights.pt` không cần cho `main.py`; cần checkpoint này
+để benchmark và dùng phương án DnCNN + baseline khi suy luận.
+
+Nếu cần tạo lại split, vocabulary và train baseline từ đầu, gọi hàm baseline:
+
+```powershell
+python -c "import torch; from main import train_baseline; train_baseline(torch.device('cuda' if torch.cuda.is_available() else 'cpu'))"
+```
+
+Sau khi đã có các file cần thiết, chạy:
 
 ```powershell
 python main.py
 ```
 
-`main.py` thực hiện tuần tự toàn bộ quy trình:
+`main.py` thực hiện tuần tự:
 
-1. Chia dữ liệu theo ảnh, xây vocabulary và train baseline captioning trên ảnh
-   sạch. Baseline làm captioner sau DnCNN ở phương án 1 và là mốc đánh giá.
-2. Tạo ảnh nhiễu Gaussian tại
+1. Tạo ảnh nhiễu Gaussian tại
    `data/processed/NoisyImages_sigma{NOISE_LEVEL}/`.
-3. **Phương án 1:** train DnCNN trên cặp ảnh sạch/nhiễu, lưu
+2. **Phương án 1:** train DnCNN trên cặp ảnh sạch/nhiễu, lưu
    `data/processed/dncnn_weights_noise_{NOISE_LEVEL}.pt`. Khi inference, ảnh nhiễu qua DnCNN rồi
    captioner baseline sinh caption.
-4. **Phương án 2:** khởi tạo captioner mới, dùng CNN pretrained trên ImageNet,
+3. **Phương án 2:** khởi tạo captioner mới, dùng CNN pretrained trên ImageNet,
    rồi train trực tiếp trên ảnh nhiễu (mở khóa các stage cuối ResNet-18);
    checkpoint được lưu tại
    `data/processed/end2end_caption_weights_sigma{NOISE_LEVEL}.pt`.
@@ -80,31 +95,44 @@ Mức nhiễu và thông số train được đặt ở đầu `main.py`: `NOISE
 `EPOCHS`, `DNCNN_EPOCHS`, `END2END_EPOCHS`, batch size và learning rate. Mức
 nhiễu cố định thường dùng là `15`, `25`, `50`; giá trị `random` lấy sigma riêng
 cho từng ảnh. Đặt `TRAINING_LIMIT` thành số nguyên nhỏ để chạy thử nhanh; để
-`None` khi train toàn bộ dữ liệu. Mỗi lần chạy `main.py` sẽ train lại baseline
-và cả hai phương án.
+`None` khi train toàn bộ dữ liệu. Mỗi lần chạy `main.py` sẽ train lại hai nhánh
+noisy-captioning, không train lại baseline.
 
 Dòng lệnh riêng của `noise_generator.py`, `train_dncnn.py` và
 `train_end2end.py` không còn cần dùng; `main.py` gọi trực tiếp các hàm này.
 
 ## Benchmark
 
-`evaluation/benchmark.v2.py` chạy inference thực tế trên các ảnh trong
-`data/processed/test.csv`, đối chiếu nhiều caption tham chiếu trên mỗi ảnh và
-lưu từng ảnh ra `data/processed/benchmark_comparison.csv`. Đo lường:
+`evaluation/benchmark.v7.py` là phiên bản benchmark cuối. Chạy từ thư mục gốc
+để so sánh captioner baseline chạy trực tiếp trên ảnh nhiễu, DnCNN + baseline
+và captioner end-to-end tại các mức sigma được chỉ định:
+
+```powershell
+python evaluation\benchmark.v7.py --sigmas 15 25 50
+```
+
+Có thể chỉ định test CSV và thư mục đầu ra:
+
+```powershell
+python evaluation\benchmark.v7.py --test_csv data/processed/test.csv --sigmas 15 25 50 --output_dir data/processed/eval_results
+```
+
+Benchmark đối chiếu nhiều caption tham chiếu cho mỗi ảnh và đo:
 
 - BLEU-1..4 theo cách tách token tiếng Việt trong dự án.
 - Thời gian inference cho baseline, pipeline DnCNN và end-to-end.
 - PSNR/SSIM giữa ảnh sạch và ảnh do DnCNN khôi phục.
 
-Hai benchmark không có parser/CLI và không được gọi khi train. Các hàm chạy
-benchmark dùng cấu hình mặc định trong file; benchmark v2 nhận mức nhiễu từ
-hằng `NOISE_LEVEL`, các giới hạn mẫu và độ dài caption từ các hằng ở đầu file.
-Benchmark v2 bỏ qua Pipeline 2 nếu checkpoint end-to-end tương ứng chưa có.
-Thiếu ảnh sạch hoặc nhiễu trong tập test sẽ báo lỗi thay vì âm thầm bỏ mẫu.
+Baseline checkpoint là bắt buộc; cần có checkpoint DnCNN và end-to-end tương
+ứng với từng sigma để benchmark đủ cả ba nhánh. Mặc định kết quả được lưu tại
+`data/processed/eval_results/`:
+`per_image_results.csv`, `summary_metrics.csv` và các biểu đồ PNG so sánh BLEU,
+latency, PSNR/SSIM theo sigma. Để so sánh đủ ba nhánh, cần có checkpoint tương
+ứng; nhánh DnCNN hoặc end-to-end bị bỏ qua nếu thiếu checkpoint tương ứng.
 
-PSNR/SSIM nhận ảnh dạng [0,1] hoặc [0,255] và chọn `data_range` tương ứng.
-`evaluation/benchmark.v1.py` đo baseline; `benchmark.v2.py` so sánh cả ba
-pipeline.
+Benchmark dùng `test.csv`; không dùng kết quả test để chọn checkpoint hay điều
+chỉnh quá trình train. Các file benchmark khác không được mô tả riêng ở đây;
+`benchmark.v7.py` là phiên bản cuối.
 
 ## Cấu trúc mã nguồn
 
@@ -120,9 +148,9 @@ pipeline.
 | `training/train_dncnn.py` | Huấn luyện và lưu DnCNN |
 | `training/train_end2end.py` | Train captioner trực tiếp trên ảnh nhiễu |
 | `evaluation/denoise_metrics.py` | PSNR/SSIM cho tensor trong [0,1] |
-| `evaluation/benchmark.v2.py` | So sánh inference ba pipeline trên tập test |
+| `evaluation/benchmark.v7.py` | Benchmark cuối: so sánh ba pipeline, xuất CSV và biểu đồ |
 | `project_paths.py` | Đường dẫn artifact dùng chung trong dự án |
 
-`main.py` là entrypoint huấn luyện duy nhất cho baseline và cả hai phương án
-noisy-captioning. Benchmark là tiện ích đánh giá riêng, không chạy trong quá
-trình huấn luyện.
+`main.py` là entrypoint huấn luyện hai phương án noisy-captioning; baseline
+được huấn luyện qua hàm `train_baseline()` riêng. Benchmark v7 là tiện ích đánh
+giá riêng, không tự chạy trong quá trình huấn luyện.

@@ -10,18 +10,21 @@ chạy không được liệt kê từng file vì số lượng lớn và có th
 2. `split.py` chia dữ liệu theo ảnh thành train, validation và test.
 3. `preprocessing/` xử lý caption, vocabulary, ảnh và sinh ảnh nhiễu.
 4. `model/` định nghĩa CNN encoder, DnCNN và các thành phần captioner.
-5. `training/` huấn luyện baseline, DnCNN và captioner trực tiếp trên ảnh nhiễu.
-6. `evaluation/` sinh caption, đánh giá chất lượng và benchmark các pipeline.
+5. `training/` chứa trainer baseline, DnCNN và captioner trực tiếp trên ảnh nhiễu.
+6. `evaluation/` sinh caption, đánh giá chất lượng và benchmark các pipeline bằng v7.
 
 Khi chạy `python main.py`, luồng huấn luyện được điều phối trong `main.py`.
-Các benchmark và đánh giá trên tập test là tác vụ riêng, không tự chạy trong
-quá trình train.
+Entrypoint này hiện chỉ train DnCNN và captioner trực tiếp trên ảnh nhiễu; nó
+cần split CSV và vocabulary có sẵn. Baseline được train riêng bằng hàm
+`train_baseline()`; checkpoint baseline dùng cho benchmark và suy luận DnCNN,
+không phải prerequisite của `main.py`. Benchmark v7 và đánh giá test là tác vụ
+riêng.
 
 ## Thư mục gốc
 
 | File | Nhiệm vụ | Input | Output | Trong pipeline |
 | --- | --- | --- | --- | --- |
-| `main.py` | Entrypoint và cấu hình thí nghiệm; điều phối train baseline, DnCNN và captioner ảnh nhiễu. | Caption CSV, ảnh sạch, cấu hình, split/checkpoint cần thiết. | Các split, vocabulary, ảnh nhiễu và checkpoint của các model. | Bắt đầu workflow huấn luyện; gọi `split.py`, `preprocessing/`, `training/`. |
+| `main.py` | Entrypoint và cấu hình thí nghiệm; điều phối train DnCNN và captioner ảnh nhiễu. Có hàm `train_baseline()` riêng nhưng `main()` không gọi hàm này. | Ảnh/caption nguồn, train/validation CSV, vocabulary và cấu hình. | Ảnh nhiễu, map và checkpoint DnCNN/end-to-end theo sigma. | Chạy noisy-captioning sau khi dữ liệu chia và vocabulary đã sẵn sàng. |
 | `split.py` | Chia dữ liệu theo ảnh để tránh cùng một ảnh lọt vào nhiều tập. | `captions.csv`, thư mục ảnh, tỉ lệ chia và seed. | `train.csv`, `validation.csv`, `test.csv`. | Chạy trước khi train và đánh giá. |
 | `project_paths.py` | Tập trung các đường dẫn dự án và tạo đường dẫn checkpoint/map theo mức nhiễu. | Không có input runtime; lấy thư mục dự án từ vị trí file, nhận mức sigma khi gọi helper. | Các hằng `Path` và đường dẫn như `dncnn_weights_noise_50.pt`, `noisy_image_map_noise_50.csv`. | Được import để định vị data, vocabulary, checkpoint, map và report. |
 | `requirements.txt` | Khai báo thư viện Python cần cài. | Package manager và môi trường Python. | Các dependencies được cài trong môi trường. | Cài trước khi chạy train, inference hoặc evaluation. |
@@ -104,12 +107,13 @@ phải entrypoint huấn luyện chính.
 | `evaluation/generate_caption.py` | Nạp model/vocabulary và cung cấp API sinh caption; có CLI cho một ảnh. | Checkpoint, vocabulary, ảnh và cấu hình decode. | Model đã nạp hoặc caption dạng chuỗi. | Dùng cho suy luận và được benchmark gọi để nạp model. |
 | `evaluation/evaluation.py` | Chấm caption bằng BLEU-1..4, loss và perplexity; lưu điểm từng ảnh. | Caption tham chiếu, ảnh test, model và cấu hình. | Dictionary metric, kết quả theo ảnh và `evaluation.csv`. | Đánh giá caption tổng quát sau train. |
 | `evaluation/denoise_metrics.py` | Tính PSNR/SSIM cho ảnh sạch và ảnh khử nhiễu. | Batch tensor sạch và khử nhiễu trong `[0, 1]`. | Dictionary gồm PSNR và SSIM trung bình. | Dùng trong validation của DnCNN. |
-| `evaluation/benchmark.v1.py` | Đo tốc độ suy luận và BLEU baseline trên tập test. | Checkpoint baseline, vocabulary, ảnh và caption test. | Số ảnh, latency, throughput và BLEU-1..4. | Benchmark baseline độc lập. |
-| `evaluation/benchmark.v2.py` | So sánh baseline, DnCNN + baseline và captioner noisy. | Checkpoint, vocabulary, test CSV, ảnh sạch/nhiễu và cấu hình. | Kết quả theo ảnh trong CSV, BLEU/thời gian và PSNR/SSIM cho DnCNN. | Benchmark so sánh các pipeline sau khi train. |
+| `evaluation/benchmark.v7.py` | Phiên bản benchmark cuối; so sánh baseline, DnCNN + baseline và captioner end-to-end theo các sigma. | Test CSV, ảnh sạch, vocabulary, baseline/DnCNN/end-to-end checkpoint và tham số CLI. | `per_image_results.csv`, `summary_metrics.csv` và biểu đồ PNG trong `data/processed/eval_results/` (mặc định). | Chạy riêng sau khi checkpoint cần thiết đã sẵn sàng; ví dụ `python evaluation\benchmark.v7.py --sigmas 15 25 50`. |
 | `evaluation/__init__.py` | Đánh dấu package đánh giá. | Không có input runtime. | Namespace `evaluation`. | Cho phép import các module đánh giá. |
 
 ## Thứ tự chạy thường dùng
 
 1. Đặt `captions.csv` và ảnh trong `data/raw/`.
-2. Chạy `python main.py` để chia dữ liệu, train baseline, tạo ảnh nhiễu, train DnCNN và train Phương án 2.
-3. Chạy các tiện ích trong `evaluation/` riêng khi muốn sinh caption, chấm điểm tập test hoặc so sánh benchmark.
+2. Tạo split và vocabulary, đồng thời train baseline bằng `train_baseline()` nếu artifact chưa có.
+3. Chạy `python main.py` để tạo ảnh nhiễu, train DnCNN và train Phương án 2.
+4. Chạy benchmark cuối từ thư mục gốc: `python evaluation\benchmark.v7.py --sigmas 15 25 50`.
+5. Các tác vụ sinh caption hoặc chấm điểm riêng trong `evaluation/` vẫn chạy độc lập.

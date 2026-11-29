@@ -40,7 +40,7 @@ flowchart TD
     H --> O
     O --> O1["end2end_caption_weights_sigma{level}.pt"]
 
-    F --> P["evaluation / benchmark"]
+    F --> P["evaluation/benchmark.v7.py"]
     J1 --> P
     N1 --> P
     O1 --> P
@@ -82,12 +82,26 @@ trong `data/processed/NoisyImages_sigma{level}/`; bảng theo dõi ảnh và sig
   ứng. Encoder dùng CNN pretrained ImageNet, nhưng decoder/model captioner
   không nạp checkpoint baseline.
 
-### 5. Đánh giá
+### 5. Benchmark cuối
 
-Các tiện ích trong `evaluation/` dùng test set và checkpoint đã chọn để đánh
-giá. So sánh đủ ba hướng cần baseline checkpoint, DnCNN checkpoint và
-end-to-end checkpoint tương ứng cùng mức nhiễu. `main.py` không tự chạy bước
-này.
+`evaluation/benchmark.v7.py` là phiên bản benchmark cuối. Chạy từ thư mục gốc:
+
+```powershell
+python evaluation\benchmark.v7.py --sigmas 15 25 50
+```
+
+Có thể chọn test CSV và thư mục đầu ra:
+
+```powershell
+python evaluation\benchmark.v7.py --test_csv data/processed/test.csv --sigmas 15 25 50 --output_dir data/processed/eval_results
+```
+
+Benchmark chạy captioner baseline trực tiếp trên ảnh nhiễu, so với DnCNN +
+baseline và captioner end-to-end; xuất
+`per_image_results.csv`, `summary_metrics.csv` cùng biểu đồ BLEU, latency,
+PSNR/SSIM trong `data/processed/eval_results/` (mặc định). Để so sánh đủ ba
+hướng, cần baseline checkpoint và checkpoint DnCNN/end-to-end phù hợp với từng
+mức sigma. Benchmark không tự chạy trong `main.py`.
 
 ## `python main.py` hiện thực sự chạy gì?
 
