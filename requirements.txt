@@ -1,5 +1,7 @@
 numpy
 Pillow
+matplotlib
+pandas
 scikit-image
 torch
 torchvision
