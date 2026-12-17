@@ -81,20 +81,25 @@ python main.py
 
 `main.py` thực hiện tuần tự:
 
-1. Tạo ảnh nhiễu Gaussian tại
-   `data/processed/NoisyImages_sigma{NOISE_LEVEL}/`.
+1. Tạo ảnh nhiễu theo `DEGRADATION_MODE` và các mức trong
+   `DEGRADATION_KWARGS`; mặc định chọn 3–6 degradation qua `combined`, lưu tại
+   `data/processed/NoisyImages_{DEGRADATION_MODE}_{NOISE_LEVEL}/`.
 2. **Phương án 1:** train DnCNN trên cặp ảnh sạch/nhiễu, lưu
-   `data/processed/dncnn_weights_noise_{NOISE_LEVEL}.pt`. Khi inference, ảnh nhiễu qua DnCNN rồi
+   `data/processed/dncnn_weights_{DEGRADATION_MODE}_{NOISE_LEVEL}.pt`. Khi inference, ảnh nhiễu qua DnCNN rồi
    captioner baseline sinh caption.
 3. **Phương án 2:** khởi tạo captioner mới, dùng CNN pretrained trên ImageNet,
    rồi train trực tiếp trên ảnh nhiễu (mở khóa các stage cuối ResNet-18);
    checkpoint được lưu tại
-   `data/processed/end2end_caption_weights_sigma{NOISE_LEVEL}.pt`.
+   `data/processed/end2end_caption_weights_{DEGRADATION_MODE}_{NOISE_LEVEL}.pt`.
 
-Mức nhiễu và thông số train được đặt ở đầu `main.py`: `NOISE_LEVEL`,
+Chế độ và các mức nhiễu được tập trung ở đầu `main.py`:
+`DEGRADATION_MODE`, `NOISE_LEVEL` và `DEGRADATION_KWARGS`. Mặc định
+`combined` lấy ngẫu nhiên 3–6 loại; các khoảng sigma/peak/levels và cấu hình
+blur đều được truyền từ đây sang `noise_generator.py`. Đặt `NOISE_LEVEL` thành
+`random` để Gaussian chọn sigma theo `sigma_range`. Thông số train gồm
 `EPOCHS`, `DNCNN_EPOCHS`, `END2END_EPOCHS`, batch size và learning rate. Mức
-nhiễu cố định thường dùng là `15`, `25`, `50`; giá trị `random` lấy sigma riêng
-cho từng ảnh. Đặt `TRAINING_LIMIT` thành số nguyên nhỏ để chạy thử nhanh; để
+`NOISE_LEVEL` dạng số vẫn dùng được để cố định sigma Gaussian. Đặt
+`TRAINING_LIMIT` thành số nguyên nhỏ để chạy thử nhanh; để
 `None` khi train toàn bộ dữ liệu. Mỗi lần chạy `main.py` sẽ train lại hai nhánh
 noisy-captioning, không train lại baseline.
 
@@ -130,6 +135,10 @@ Baseline checkpoint là bắt buộc; cần có checkpoint DnCNN và end-to-end 
 latency, PSNR/SSIM theo sigma. Để so sánh đủ ba nhánh, cần có checkpoint tương
 ứng; nhánh DnCNN hoặc end-to-end bị bỏ qua nếu thiếu checkpoint tương ứng.
 
+`benchmark.v7.py` hiện vẫn tạo nhiễu Gaussian theo `--sigmas` và tìm checkpoint
+theo tên sigma; nó chưa đánh giá được checkpoint `combined_random` do `main.py`
+tạo.
+
 Benchmark dùng `test.csv`; không dùng kết quả test để chọn checkpoint hay điều
 chỉnh quá trình train. Các file benchmark khác không được mô tả riêng ở đây;
 `benchmark.v7.py` là phiên bản cuối.
@@ -138,7 +147,7 @@ chỉnh quá trình train. Các file benchmark khác không được mô tả ri
 
 | Thư mục/tệp | Vai trò |
 | --- | --- |
-| `preprocessing/noise_generator.py` | Tạo ảnh nhiễu Gaussian có seed và map file |
+| `preprocessing/noise_generator.py` | Gaussian/AWGN, Poisson, speckle, Gaussian/motion blur và quantization |
 | `preprocessing/dataset.py` | Nạp cặp ảnh sạch/nhiễu, residual và caption |
 | `preprocessing/image_preprocessing.py` | Resize và chuẩn hóa ảnh cho CNN |
 | `model/denoising/dncnn.py` | DnCNN dự đoán nhiễu residual |
@@ -154,3 +163,22 @@ chỉnh quá trình train. Các file benchmark khác không được mô tả ri
 `main.py` là entrypoint huấn luyện hai phương án noisy-captioning; baseline
 được huấn luyện qua hàm `train_baseline()` riêng. Benchmark v7 là tiện ích đánh
 giá riêng, không tự chạy trong quá trình huấn luyện.
+
+`apply_degradation()` trong `preprocessing/noise_generator.py` hỗ trợ các mode
+`gaussian`/`awgn`, `poisson`, `speckle`, `quantization`, `blur`/
+`gaussian_blur`, `motion_blur` và `combined`. Các mode xước, nếp gấp và chỉnh
+sáng/tương phản đã bị gỡ. Luồng train `main.py` mặc định dùng `combined`; các
+mức nhiễu được cấu hình tập trung trong `DEGRADATION_KWARGS` ở đầu file.
+Mỗi lần gọi `combined`, chương trình chọn ngẫu nhiên 3–6 trong 6 degradation
+không lặp: Gaussian, Poisson, speckle, Gaussian blur, motion blur và
+quantization. Cường độ Gaussian, Poisson, speckle và quantization được lấy
+ngẫu nhiên trong các khoảng mặc định: Gaussian sigma 15–50 (trừ khi truyền
+sigma cố định), Poisson peak 20–80, speckle sigma 0.03–0.15 và quantization
+8–32 levels. Peak thấp hơn làm Poisson mạnh hơn; ít levels hơn làm
+quantization mạnh hơn. Hai kiểu blur hiện dùng kernel cố định (Gaussian 3×3,
+motion 5×5), riêng góc motion blur được chọn ngẫu nhiên.
+
+Khi dùng `NoisyCaptionDataset` để tạo nhiễu động, mode và cường độ được lấy
+trong lúc chạy, không được ghi thành metadata riêng. `generate_noisy_dataset()`
+được `main.py` gọi hiện chỉ sinh Gaussian/AWGN và lưu `sigma` cùng `noise_mode`
+trong file map `noisy_image_map_noise_{level}.csv`.

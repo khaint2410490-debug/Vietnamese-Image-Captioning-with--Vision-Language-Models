@@ -1,4 +1,4 @@
-"""Tạo ảnh nhiễu (AWGN, mờ, xước, nếp gấp, sáng tối) và file ánh xạ noisy_image_map.csv."""
+"""Tạo ảnh suy giảm do nhiễu Gaussian/Poisson/speckle, mờ và lượng tử hóa."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Any, Callable
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from project_paths import (
     CAPTIONS_PATH,
@@ -36,13 +36,9 @@ SUPPORTED_DEGRADATION_MODES = (
     "blur",
     "gaussian_blur",
     "motion_blur",
-    "scratch",
-    "scratches",
-    "fold",
-    "fold_line",
-    "contrast",
-    "brightness",
-    "contrast_brightness",
+    "poisson",
+    "speckle",
+    "quantization",
     "combined",
 )
 
@@ -218,6 +214,30 @@ def _gaussian_noise_frame(frame: np.ndarray, sigma: float, generator: np.random.
     return np.clip(frame + noise, 0.0, 255.0).astype(np.float32)
 
 
+def _poisson_noise_frame(
+    frame: np.ndarray,
+    peak: float,
+    generator: np.random.Generator,
+) -> np.ndarray:
+    normalized = np.clip(frame, 0.0, 255.0) / 255.0
+    noisy = generator.poisson(normalized * peak).astype(np.float32) / peak
+    return np.clip(noisy * 255.0, 0.0, 255.0).astype(np.float32)
+
+
+def _speckle_noise_frame(
+    frame: np.ndarray,
+    sigma: float,
+    generator: np.random.Generator,
+) -> np.ndarray:
+    noise = generator.normal(0.0, sigma, size=frame.shape).astype(np.float32)
+    return np.clip(frame + frame * noise, 0.0, 255.0).astype(np.float32)
+
+
+def _quantization_frame(frame: np.ndarray, levels: int) -> np.ndarray:
+    step = 255.0 / (levels - 1)
+    return np.clip(np.rint(frame / step) * step, 0.0, 255.0).astype(np.float32)
+
+
 def _gaussian_blur_frame(frame: np.ndarray, kernel_size: int, sigma: float | None) -> np.ndarray:
     if kernel_size == 1:
         return np.clip(frame, 0.0, 255.0).astype(np.float32)
@@ -249,108 +269,6 @@ def _motion_blur_frame(
     total = float(kernel.sum())
     kernel = (kernel / total).astype(np.float32) if total > 1e-6 else base_kernel
     return _convolve_2d_hwc(frame, kernel)
-
-
-def _random_scratches_frame(
-    frame: np.ndarray,
-    num_range: tuple[int, int],
-    alpha_range: tuple[float, float],
-    width_range: tuple[int, int],
-    color_range: tuple[int, int],
-    generator: np.random.Generator,
-) -> np.ndarray:
-    height, width, _ = frame.shape
-    low_n, high_n = num_range
-    count = low_n if low_n == high_n else int(generator.integers(low_n, high_n + 1))
-    if count <= 0:
-        return np.clip(frame, 0.0, 255.0).astype(np.float32)
-
-    result = frame.copy()
-    for _ in range(count):
-        pts = [
-            (int(generator.integers(0, width)), int(generator.integers(0, height))),
-            (int(generator.integers(0, width)), int(generator.integers(0, height))),
-        ]
-        thickness = (
-            width_range[0]
-            if width_range[0] == width_range[1]
-            else int(generator.integers(width_range[0], width_range[1] + 1))
-        )
-        alpha = (
-            alpha_range[0]
-            if alpha_range[0] == alpha_range[1]
-            else float(generator.uniform(*alpha_range))
-        )
-        color = float(
-            color_range[0]
-            if color_range[0] == color_range[1]
-            else generator.uniform(*color_range)
-        )
-
-        mask_img = Image.new("L", (width, height), 0)
-        ImageDraw.Draw(mask_img).line(pts, fill=255, width=thickness)
-        blend = alpha * (np.asarray(mask_img, dtype=np.float32) / 255.0)[..., np.newaxis]
-        result = blend * color + (1.0 - blend) * result
-    return np.clip(result, 0.0, 255.0).astype(np.float32)
-
-
-def _fold_line_frame(
-    frame: np.ndarray,
-    orientation: str | None,
-    band_width: int | None,
-    position: int | None,
-    dark_range: tuple[float, float],
-    bright_range: tuple[float, float],
-    generator: np.random.Generator,
-) -> np.ndarray:
-    height, width, _ = frame.shape
-    eff_orientation = (
-        ("vertical" if int(generator.integers(0, 2)) == 0 else "horizontal")
-        if orientation is None
-        else orientation
-    )
-    axis_len = width if eff_orientation == "vertical" else height
-    eff_width = min(int(generator.integers(6, 11)) if band_width is None else int(band_width), axis_len)
-
-    dark_w = eff_width // 2
-    bright_w = eff_width - dark_w
-    parts: list[np.ndarray] = []
-    if dark_w > 0:
-        parts.append(np.linspace(dark_range[1], dark_range[0], dark_w, dtype=np.float32))
-    if bright_w > 0:
-        parts.append(np.linspace(bright_range[1], bright_range[0], bright_w, dtype=np.float32))
-    profile = np.concatenate(parts)
-    if orientation is None and int(generator.integers(0, 2)) == 1:
-        profile = profile[::-1].copy()
-
-    max_start = max(0, axis_len - eff_width)
-    if position is None:
-        margin = int(0.1 * axis_len)
-        low_pos = min(margin, max_start)
-        high_pos = max(low_pos, max_start - margin)
-        start = low_pos if low_pos == high_pos else int(generator.integers(low_pos, high_pos + 1))
-    else:
-        start = max(0, min(int(position) - eff_width // 2, max_start))
-
-    result = frame.copy()
-    if eff_orientation == "vertical":
-        result[:, start : start + eff_width, :] *= profile[np.newaxis, :, np.newaxis]
-    else:
-        result[start : start + eff_width, :, :] *= profile[:, np.newaxis, np.newaxis]
-    return np.clip(result, 0.0, 255.0).astype(np.float32)
-
-
-def _contrast_brightness_frame(
-    frame: np.ndarray,
-    alpha: float | None,
-    beta: float | None,
-    alpha_range: tuple[float, float],
-    beta_range: tuple[float, float],
-    generator: np.random.Generator,
-) -> np.ndarray:
-    eff_alpha = float(generator.uniform(*alpha_range)) if alpha is None else float(alpha)
-    eff_beta = float(generator.uniform(*beta_range)) if beta is None else float(beta)
-    return np.clip(eff_alpha * frame + eff_beta, 0.0, 255.0).astype(np.float32)
 
 
 def add_awgn_to_array(
@@ -390,6 +308,43 @@ def add_gaussian_noise(
     return _apply_to_image(image, lambda f: _gaussian_noise_frame(f, float(sigma), generator))
 
 
+def add_poisson_noise(
+    image: ImageInput,
+    peak: float = 30.0,
+    rng: np.random.Generator | None = None,
+    seed: int | None = None,
+) -> ImageInput:
+    """Thêm nhiễu Poisson theo mô hình photon-counting; peak thấp hơn tạo nhiễu mạnh hơn."""
+    if not np.isfinite(peak) or peak <= 0:
+        raise ValueError(f"Poisson peak must be finite and > 0, got: {peak}")
+    generator = _resolve_rng(rng, seed)
+    return _apply_to_image(image, lambda f: _poisson_noise_frame(f, float(peak), generator))
+
+
+def add_speckle_noise(
+    image: ImageInput,
+    sigma: float = 0.1,
+    rng: np.random.Generator | None = None,
+    seed: int | None = None,
+) -> ImageInput:
+    """Thêm nhiễu speckle dạng nhân: output = input + input * Gaussian noise."""
+    if not np.isfinite(sigma) or sigma < 0:
+        raise ValueError(f"Speckle sigma must be finite and >= 0, got: {sigma}")
+    generator = _resolve_rng(rng, seed)
+    return _apply_to_image(image, lambda f: _speckle_noise_frame(f, float(sigma), generator))
+
+
+def quantize_image(image: ImageInput, levels: int = 16) -> ImageInput:
+    """Lượng tử hóa ảnh về số mức cường độ đều nhau, bao gồm 0 và 255."""
+    if (
+        isinstance(levels, bool)
+        or not isinstance(levels, (int, np.integer))
+        or levels < 2
+    ):
+        raise ValueError(f"levels must be an integer >= 2, got: {levels!r}")
+    return _apply_to_image(image, lambda f: _quantization_frame(f, int(levels)))
+
+
 def add_gaussian_blur(
     image: ImageInput,
     kernel_size: int = 5,
@@ -417,111 +372,6 @@ def add_motion_blur(
     return _apply_to_image(image, lambda f: _motion_blur_frame(f, k_size, angle, generator))
 
 
-def add_random_scratches(
-    image: ImageInput,
-    num_scratches: int | tuple[int, int] = (3, 10),
-    alpha_range: tuple[float, float] = (0.4, 0.8),
-    width_range: tuple[int, int] = (1, 2),
-    color_range: tuple[int, int] = (180, 255),
-    rng: np.random.Generator | None = None,
-    seed: int | None = None,
-) -> ImageInput:
-    """Vẽ các vết xước ngẫu nhiên rồi pha trộn alpha blending lên ảnh."""
-    if isinstance(num_scratches, tuple):
-        num_bounds = _check_range(num_scratches, "num_scratches", low_min=0, integer=True)
-    else:
-        if (
-            isinstance(num_scratches, bool)
-            or not isinstance(num_scratches, (int, np.integer))
-            or num_scratches < 0
-        ):
-            raise ValueError(f"num_scratches must be a non-negative integer, got: {num_scratches!r}")
-        num_bounds = (int(num_scratches), int(num_scratches))
-
-    eff_alpha = _check_range(alpha_range, "alpha_range", low_min=0.0, high_max=1.0)
-    eff_width = _check_range(width_range, "width_range", low_min=1, integer=True)
-    eff_color = _check_range(color_range, "color_range", low_min=0, high_max=255, integer=True)
-    generator = _resolve_rng(rng, seed)
-
-    return _apply_to_image(
-        image,
-        lambda f: _random_scratches_frame(f, num_bounds, eff_alpha, eff_width, eff_color, generator),
-    )
-
-
-def add_fold_line(
-    image: ImageInput,
-    orientation: str | None = None,
-    band_width: int | None = None,
-    position: int | None = None,
-    dark_range: tuple[float, float] = (0.5, 0.9),
-    bright_range: tuple[float, float] = (1.1, 1.4),
-    rng: np.random.Generator | None = None,
-    seed: int | None = None,
-) -> ImageInput:
-    """Tạo vết gấp giấy gồm hai dải tối và sáng chạy song song theo chiều dọc hoặc ngang."""
-    eff_orientation: str | None = None
-    if orientation is not None:
-        if not isinstance(orientation, str) or orientation.strip().lower() not in {"vertical", "horizontal"}:
-            raise ValueError(
-                f"orientation must be 'vertical', 'horizontal', or None, got: {orientation!r}"
-            )
-        eff_orientation = orientation.strip().lower()
-
-    if band_width is not None and (
-        isinstance(band_width, bool)
-        or not isinstance(band_width, (int, np.integer))
-        or band_width < 2
-    ):
-        raise ValueError(f"band_width must be an integer >= 2, got: {band_width!r}")
-    if position is not None and (
-        isinstance(position, bool) or not isinstance(position, (int, np.integer))
-    ):
-        raise ValueError(f"position must be an integer or None, got: {position!r}")
-
-    eff_dark = _check_range(dark_range, "dark_range", low_min=0.0, high_max=1.0)
-    if eff_dark[0] <= 0.0:
-        raise ValueError(f"dark_range lower bound must be > 0.0, got: {eff_dark[0]}")
-    eff_bright = _check_range(bright_range, "bright_range", low_min=1.0)
-    generator = _resolve_rng(rng, seed)
-
-    return _apply_to_image(
-        image,
-        lambda f: _fold_line_frame(
-            f,
-            eff_orientation,
-            int(band_width) if band_width is not None else None,
-            int(position) if position is not None else None,
-            eff_dark,
-            eff_bright,
-            generator,
-        ),
-    )
-
-
-def adjust_contrast_brightness(
-    image: ImageInput,
-    alpha: float | None = None,
-    beta: float | None = None,
-    alpha_range: tuple[float, float] = (0.5, 1.5),
-    beta_range: tuple[float, float] = (-50.0, 50.0),
-    rng: np.random.Generator | None = None,
-    seed: int | None = None,
-) -> ImageInput:
-    """Chỉnh độ tương phản và độ sáng tuyến tính theo công thức P_out = alpha * P_in + beta."""
-    eff_alpha = _check_range(alpha_range, "alpha_range", low_min=0.0)
-    eff_beta = _check_range(beta_range, "beta_range")
-    if alpha is not None and (not np.isfinite(alpha) or alpha < 0):
-        raise ValueError(f"alpha must be finite and >= 0, got: {alpha!r}")
-    if beta is not None and not np.isfinite(beta):
-        raise ValueError(f"beta must be finite, got: {beta!r}")
-    generator = _resolve_rng(rng, seed)
-    return _apply_to_image(
-        image,
-        lambda f: _contrast_brightness_frame(f, alpha, beta, eff_alpha, eff_beta, generator),
-    )
-
-
 def apply_degradation(
     image: ImageInput,
     mode: str = "gaussian",
@@ -534,9 +384,9 @@ def apply_degradation(
     """
     Hàm gọi chung cho các kiểu làm nhiễu và biến dạng ảnh.
 
-    Các mode hỗ trợ: clean/none, gaussian/awgn, blur/gaussian_blur,
-    motion_blur, scratch/scratches, fold/fold_line, contrast/brightness,
-    contrast_brightness và combined.
+    Các mode hỗ trợ: clean/none, gaussian/awgn, poisson, speckle,
+    quantization, blur/gaussian_blur, motion_blur và combined. Mode combined
+    chọn ngẫu nhiên 3 đến 6 degradation khác nhau cho mỗi ảnh.
     """
     if not isinstance(mode, str):
         raise ValueError(f"mode must be a string, got: {type(mode).__name__}")
@@ -552,33 +402,55 @@ def apply_degradation(
         return _apply_to_image(image, lambda f: f.copy())
     if normalized_mode in {"gaussian", "awgn"}:
         return add_gaussian_noise(image, sigma=25.0 if sigma is None else sigma, rng=generator, **kwargs)
+    if normalized_mode == "poisson":
+        if sigma is not None:
+            raise TypeError("Use 'peak' instead of 'sigma' for Poisson noise.")
+        return add_poisson_noise(image, rng=generator, **kwargs)
+    if normalized_mode == "speckle":
+        return add_speckle_noise(image, sigma=0.1 if sigma is None else sigma, rng=generator, **kwargs)
+    if normalized_mode == "quantization":
+        if sigma is not None:
+            raise TypeError("'sigma' is not used for quantization.")
+        return quantize_image(image, **kwargs)
     if normalized_mode in {"blur", "gaussian_blur"}:
         return add_gaussian_blur(image, sigma=sigma, **kwargs)
     if normalized_mode == "motion_blur":
         return add_motion_blur(image, rng=generator, **kwargs)
-    if normalized_mode in {"scratch", "scratches"}:
-        return add_random_scratches(image, rng=generator, **kwargs)
-    if normalized_mode in {"fold", "fold_line"}:
-        return add_fold_line(image, rng=generator, **kwargs)
-    if normalized_mode in {"contrast", "brightness", "contrast_brightness"}:
-        return adjust_contrast_brightness(image, rng=generator, **kwargs)
 
     if normalized_mode == "combined":
-        prob_defaults = {
-            "gaussian_prob": 1.0,
-            "scratch_prob": 0.4,
-            "blur_prob": 0.3,
-            "fold_prob": 0.15,
-            "contrast_prob": 0.2,
-        }
-        probs: dict[str, float] = {}
-        for key, default in prob_defaults.items():
-            val = float(kwargs.pop(key, default))
-            if not np.isfinite(val) or not 0.0 <= val <= 1.0:
-                raise ValueError(f"{key} must be in [0.0, 1.0], got: {val!r}")
-            probs[key] = val
-
         sigma_range = _check_range(kwargs.pop("sigma_range", (15.0, 50.0)), "sigma_range", low_min=0.0)
+        poisson_peak_range = _check_range(
+            kwargs.pop("poisson_peak_range", (20.0, 80.0)),
+            "poisson_peak_range",
+            low_min=0.01,
+        )
+        speckle_sigma_range = _check_range(
+            kwargs.pop("speckle_sigma_range", (0.03, 0.15)),
+            "speckle_sigma_range",
+            low_min=0.0,
+        )
+        quantization_levels_range = _check_range(
+            kwargs.pop("quantization_levels_range", (8, 32)),
+            "quantization_levels_range",
+            low_min=2,
+            integer=True,
+        )
+        gaussian_blur_kernel_size = _check_odd_kernel(
+            kwargs.pop("gaussian_blur_kernel_size", 3)
+        )
+        gaussian_blur_sigma = kwargs.pop("gaussian_blur_sigma", None)
+        if gaussian_blur_sigma is not None and (
+            not np.isfinite(gaussian_blur_sigma) or gaussian_blur_sigma <= 0
+        ):
+            raise ValueError(
+                "gaussian_blur_sigma must be finite and > 0 when provided."
+            )
+        motion_blur_kernel_size = _check_odd_kernel(
+            kwargs.pop("motion_blur_kernel_size", 5)
+        )
+        motion_blur_angle = kwargs.pop("motion_blur_angle", None)
+        if motion_blur_angle is not None and not np.isfinite(motion_blur_angle):
+            raise ValueError("motion_blur_angle must be finite when provided.")
         if kwargs:
             raise TypeError(
                 f"Unexpected keyword arguments for mode='combined': {', '.join(sorted(kwargs))}"
@@ -586,28 +458,49 @@ def apply_degradation(
         if sigma is not None and (not np.isfinite(sigma) or sigma < 0):
             raise ValueError(f"Standard deviation sigma must be finite and >= 0, got: {sigma}")
 
+        degradation_modes = (
+            "gaussian",
+            "poisson",
+            "speckle",
+            "gaussian_blur",
+            "motion_blur",
+            "quantization",
+        )
+
         def _combined_frame(frame: np.ndarray) -> np.ndarray:
             current = frame.copy()
-            if float(generator.random()) < probs["contrast_prob"]:
-                current = _contrast_brightness_frame(
-                    current, None, None, (0.5, 1.5), (-50.0, 50.0), generator
-                )
-            if float(generator.random()) < probs["blur_prob"]:
-                if int(generator.integers(0, 2)) == 0:
-                    current = _gaussian_blur_frame(current, kernel_size=3, sigma=None)
+            mode_count = int(generator.integers(3, len(degradation_modes) + 1))
+            selected_modes = generator.choice(degradation_modes, size=mode_count, replace=False)
+
+            for selected_mode in selected_modes:
+                if selected_mode == "gaussian":
+                    eff_sigma = float(generator.uniform(*sigma_range)) if sigma is None else float(sigma)
+                    current = _gaussian_noise_frame(current, eff_sigma, generator)
+                elif selected_mode == "poisson":
+                    peak = float(generator.uniform(*poisson_peak_range))
+                    current = _poisson_noise_frame(current, peak, generator)
+                elif selected_mode == "speckle":
+                    speckle_sigma = float(generator.uniform(*speckle_sigma_range))
+                    current = _speckle_noise_frame(current, speckle_sigma, generator)
+                elif selected_mode == "gaussian_blur":
+                    current = _gaussian_blur_frame(
+                        current,
+                        kernel_size=gaussian_blur_kernel_size,
+                        sigma=gaussian_blur_sigma,
+                    )
+                elif selected_mode == "motion_blur":
+                    current = _motion_blur_frame(
+                        current,
+                        kernel_size=motion_blur_kernel_size,
+                        angle=motion_blur_angle,
+                        generator=generator,
+                    )
                 else:
-                    current = _motion_blur_frame(current, kernel_size=5, angle=None, generator=generator)
-            if float(generator.random()) < probs["fold_prob"]:
-                current = _fold_line_frame(
-                    current, None, None, None, (0.5, 0.9), (1.1, 1.4), generator
-                )
-            if float(generator.random()) < probs["scratch_prob"]:
-                current = _random_scratches_frame(
-                    current, (3, 10), (0.4, 0.8), (1, 2), (180, 255), generator
-                )
-            if float(generator.random()) < probs["gaussian_prob"]:
-                eff_sigma = float(generator.uniform(*sigma_range)) if sigma is None else float(sigma)
-                current = _gaussian_noise_frame(current, eff_sigma, generator)
+                    levels = int(generator.integers(
+                        quantization_levels_range[0],
+                        quantization_levels_range[1] + 1,
+                    ))
+                    current = _quantization_frame(current, levels)
             return current
 
         return _apply_to_image(image, _combined_frame)
@@ -776,24 +669,60 @@ def _process_single_image(
     resize_size: tuple[int, int] | None,
     jpeg_quality: int,
     sync_default_dir: bool,
+    degradation_mode: str,
+    degradation_kwargs: dict[str, Any],
 ) -> dict[str, str]:
     clean_path = images_dir / image_name
     noisy_path = output_dir / image_name
-    if noise_mode == "random":
-        sigma = float(rng.uniform(*random_range))
-    else:
-        if fixed_sigma is None:
-            raise RuntimeError("Fixed noise mode requires a sigma value.")
-        sigma = fixed_sigma
+    if degradation_mode in {"gaussian", "awgn"}:
+        if noise_mode == "random":
+            sigma = float(rng.uniform(*random_range))
+        else:
+            if fixed_sigma is None:
+                raise RuntimeError("Fixed noise mode requires a sigma value.")
+            sigma = fixed_sigma
 
-    generate_noisy_image(
-        clean_path,
-        noisy_path,
-        sigma=sigma,
-        rng=rng,
-        jpeg_quality=jpeg_quality,
-        resize_size=resize_size,
-    )
+        generate_noisy_image(
+            clean_path,
+            noisy_path,
+            sigma=sigma,
+            rng=rng,
+            jpeg_quality=jpeg_quality,
+            resize_size=resize_size,
+        )
+    else:
+        sigma = fixed_sigma if degradation_mode == "combined" and noise_mode == "fixed" else None
+        if not clean_path.is_file():
+            raise FileNotFoundError(f"Clean image not found: {clean_path}")
+        if clean_path.suffix.lower() not in SUPPORTED_IMAGE_EXTENSIONS:
+            raise ValueError(f"Unsupported image extension: {clean_path.suffix}")
+        if not 1 <= jpeg_quality <= 100:
+            raise ValueError("jpeg_quality must be between 1 and 100.")
+        if resize_size is not None and (
+            len(resize_size) != 2 or any(size < 1 for size in resize_size)
+        ):
+            raise ValueError("resize_size must contain two positive dimensions.")
+
+        with Image.open(clean_path) as image:
+            rgb_image = image.convert("RGB")
+            if resize_size is not None:
+                rgb_image = rgb_image.resize(resize_size, Image.Resampling.BILINEAR)
+            noisy_image = apply_degradation(
+                rgb_image,
+                mode=degradation_mode,
+                sigma=sigma,
+                rng=rng,
+                **degradation_kwargs,
+            )
+        noisy_image.save(
+            noisy_path,
+            **(
+                {"quality": jpeg_quality, "subsampling": 0}
+                if noisy_path.suffix.lower() in {".jpg", ".jpeg"}
+                else {}
+            ),
+        )
+
     if sync_default_dir and output_dir.resolve() != NOISY_IMAGES_DIR.resolve():
         _sync_file_to_default_dir(noisy_path, NOISY_IMAGES_DIR / image_name)
 
@@ -801,7 +730,12 @@ def _process_single_image(
         "image": image_name,
         "clean_path": _to_project_path_str(clean_path),
         "noisy_path": _to_project_path_str(noisy_path),
-        "sigma": f"{sigma:.4f}" if noise_mode == "random" else _format_level_label(sigma),
+        "sigma": (
+            f"{sigma:.4f}" if noise_mode == "random" and sigma is not None
+            else _format_level_label(sigma) if sigma is not None
+            else "random" if noise_mode == "random"
+            else ""
+        ),
         "noise_mode": noise_mode,
     }
 
@@ -817,6 +751,8 @@ def generate_noisy_dataset(
     output_dir: str | Path | None = None,
     map_path: str | Path | None = None,
     random_range: tuple[float, float] = DEFAULT_RANDOM_RANGE,
+    degradation_mode: str = "gaussian",
+    degradation_kwargs: dict[str, Any] | None = None,
     sync_default_dir: bool = False,
     append_map: bool = False,
     log_every: int = 100,
@@ -828,6 +764,15 @@ def generate_noisy_dataset(
     """Tạo các bản ảnh nhiễu và trả về thư mục ảnh (API được main.py sử dụng)."""
     effective_level = noiseL if noiseL is not None else noise_level
     mode, fixed_sigma, suffix = _parse_noise_level(effective_level)
+    if not isinstance(degradation_mode, str):
+        raise ValueError("degradation_mode must be a string.")
+    normalized_degradation_mode = degradation_mode.strip().lower()
+    if normalized_degradation_mode not in SUPPORTED_DEGRADATION_MODES:
+        raise ValueError(
+            f"Unsupported degradation_mode {degradation_mode!r}. "
+            f"Expected one of: {', '.join(SUPPORTED_DEGRADATION_MODES)}."
+        )
+    effective_degradation_kwargs = dict(degradation_kwargs or {})
     low_sigma, high_sigma = random_range
     if (
         not np.isfinite(low_sigma)
@@ -846,7 +791,11 @@ def generate_noisy_dataset(
     target_dir = (
         Path(output_dir)
         if output_dir is not None
-        else PROCESSED_DATA_DIR / f"NoisyImages_sigma{suffix}"
+        else PROCESSED_DATA_DIR / (
+            f"NoisyImages_sigma{suffix}"
+            if normalized_degradation_mode in {"gaussian", "awgn"}
+            else f"NoisyImages_{normalized_degradation_mode}_{suffix}"
+        )
     )
     target_dir.mkdir(parents=True, exist_ok=True)
     if sync_default_dir:
@@ -855,7 +804,8 @@ def generate_noisy_dataset(
     image_names = read_image_list_from_captions(source_csv, source_images)
     total = len(image_names)
     print(
-        f"[NoiseGenerator] Starting noisy dataset generation: mode={mode}, "
+        f"[NoiseGenerator] Starting noisy dataset generation: "
+        f"degradation={normalized_degradation_mode}, level={mode}, "
         f"sigma={suffix}, images={total}, workers={num_workers}, output={target_dir}",
         flush=True,
     )
@@ -875,6 +825,8 @@ def generate_noisy_dataset(
                     resize_size,
                     jpeg_quality,
                     sync_default_dir,
+                    normalized_degradation_mode,
+                    effective_degradation_kwargs,
                 )
             )
             if log_every and (index % log_every == 0 or index == total):
@@ -895,6 +847,8 @@ def generate_noisy_dataset(
                 resize_size,
                 jpeg_quality,
                 sync_default_dir,
+                normalized_degradation_mode,
+                effective_degradation_kwargs,
             )
 
         tasks = zip(image_names, seeds)
@@ -905,7 +859,14 @@ def generate_noisy_dataset(
                     print(f"[NoiseGenerator] Progress: {index}/{total} images", flush=True)
 
     csv_map_path = (
-        Path(map_path) if map_path is not None else get_noisy_image_map_path(suffix)
+        Path(map_path)
+        if map_path is not None
+        else (
+            get_noisy_image_map_path(suffix)
+            if normalized_degradation_mode in {"gaussian", "awgn"}
+            else PROCESSED_DATA_DIR
+            / f"noisy_image_map_{normalized_degradation_mode}_{suffix}.csv"
+        )
     )
     _write_noise_map(csv_map_path, rows, append=append_map)
     print(

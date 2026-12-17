@@ -6,6 +6,7 @@ import sys
 
 import torch
 
+from logsave import save_history
 from model.captioning.image_captioning import ImageCaptioningModel
 from preprocessing.noise_generator import generate_noisy_dataset
 from preprocessing.tokenizer import Tokenizer
@@ -15,7 +16,6 @@ from project_paths import (
     PROCESSED_DATA_DIR,
     VOCAB_PATH,
     WEIGHTS_PATH,
-    get_dncnn_weights_path,
 )
 from split import split_dataset
 from training.train import encode_captions, load_captions, train
@@ -23,10 +23,22 @@ from training.train_dncnn import train_dncnn
 from training.train_end2end import train_end2end
 
 # Adjust experiment settings here; no command-line arguments are required.
-NOISE_LEVEL = 50
-EPOCHS = 10
+DEGRADATION_MODE = "combined"
+NOISE_LEVEL = "random"
+DEGRADATION_KWARGS = {
+    "sigma_range": (15.0, 50.0),
+    "poisson_peak_range": (20.0, 80.0),
+    "speckle_sigma_range": (0.03, 0.15),
+    "quantization_levels_range": (8, 32),
+    "gaussian_blur_kernel_size": 3,
+    "gaussian_blur_sigma": 0.8,
+    "motion_blur_kernel_size": 5,
+    "motion_blur_angle": None,
+}
+DEGRADATION_TAG = f"{DEGRADATION_MODE}_{NOISE_LEVEL}"
+EPOCHS = 15
 BATCH_SIZE = 8
-LEARNING_RATE = 1e-4
+LEARNING_RATE = 5e-5
 BACKBONE_LEARNING_RATE = 1e-5
 FINE_TUNE_AFTER_EPOCH = 3
 FINE_TUNE_LAST_N_STAGES = 2
@@ -40,13 +52,13 @@ RANDOM_SEED = 42
 
 DNCNN_EPOCHS = 15
 DNCNN_BATCH_SIZE = 8
-DNCNN_LEARNING_RATE = 1e-3
+DNCNN_LEARNING_RATE = 2.5e-4
 DNCNN_PATIENCE = 5
 DNCNN_PATCH_SIZE = 64
 
-END2END_EPOCHS = 10
+END2END_EPOCHS = 15
 END2END_BATCH_SIZE = 8
-END2END_DECODER_LEARNING_RATE = 1e-4
+END2END_DECODER_LEARNING_RATE = 5e-5
 END2END_ENCODER_LEARNING_RATE = 1e-5
 END2END_PATIENCE = 3
 END2END_FINE_TUNE_STAGES = 2
@@ -85,7 +97,7 @@ def train_baseline(device: torch.device) -> None:
         pretrained=True,
         freeze_backbone=True,
     ).to(device)
-    train(
+    history = train(
         model=model,
         samples=samples,
         epochs=EPOCHS,
@@ -100,24 +112,36 @@ def train_baseline(device: torch.device) -> None:
         fine_tune_last_n_stages=FINE_TUNE_LAST_N_STAGES,
         backbone_learning_rate=BACKBONE_LEARNING_RATE,
     )
+    history_path = save_history(history, model_name="baseline")
+    print(f"[Baseline] Training history: {history_path}")
     print(f"[Baseline] Checkpoint: {WEIGHTS_PATH}")
 
 
 def train_noisy_approaches(device: torch.device) -> None:
-    print(f"\n[Tạo dữ liệu] Sinh ảnh nhiễu sigma={NOISE_LEVEL}")
+    print(
+        f"\n[Tạo dữ liệu] Sinh ảnh nhiễu mode={DEGRADATION_MODE}, "
+        f"cấu hình={DEGRADATION_KWARGS}"
+    )
     noisy_dir = generate_noisy_dataset(
         captions_csv=CAPTIONS_PATH,
         clean_images_dir=IMAGES_DIR,
         noise_level=NOISE_LEVEL,
         seed=RANDOM_SEED,
+        output_dir=PROCESSED_DATA_DIR / f"NoisyImages_{DEGRADATION_TAG}",
+        map_path=PROCESSED_DATA_DIR / f"noisy_image_map_{DEGRADATION_TAG}.csv",
+        degradation_mode=DEGRADATION_MODE,
+        degradation_kwargs=DEGRADATION_KWARGS,
     )
 
     train_csv = PROCESSED_DATA_DIR / "train.csv"
     validation_csv = PROCESSED_DATA_DIR / "validation.csv"
-    dncnn_weights_path = get_dncnn_weights_path(NOISE_LEVEL)
+    dncnn_weights_path = PROCESSED_DATA_DIR / f"dncnn_weights_{DEGRADATION_TAG}.pt"
+    end2end_weights_path = (
+        PROCESSED_DATA_DIR / f"end2end_caption_weights_{DEGRADATION_TAG}.pt"
+    )
 
     print("\n[Phương án 1] Huấn luyện DnCNN khử nhiễu")
-    train_dncnn(
+    dncnn_history = train_dncnn(
         train_csv=train_csv,
         val_csv=validation_csv,
         clean_images_dir=IMAGES_DIR,
@@ -132,11 +156,18 @@ def train_noisy_approaches(device: torch.device) -> None:
         limit=TRAINING_LIMIT,
         device=str(device),
     )
+    dncnn_history_path = save_history(
+        dncnn_history,
+        model_name="dncnn",
+        noise_level=DEGRADATION_TAG,
+    )
+    print(f"[DnCNN] Training history: {dncnn_history_path}")
 
     print("\n[Phương án 2] Train captioner trực tiếp trên ảnh nhiễu")
-    train_end2end(
+    end2end_history = train_end2end(
         noise_level=NOISE_LEVEL,
         noisy_dir=noisy_dir,
+        save_path=end2end_weights_path,
         vocab_path=VOCAB_PATH,
         train_csv=train_csv,
         val_csv=validation_csv,
@@ -151,6 +182,12 @@ def train_noisy_approaches(device: torch.device) -> None:
         seed=RANDOM_SEED,
         device=device,
     )
+    end2end_history_path = save_history(
+        end2end_history,
+        model_name="end2end",
+        noise_level=DEGRADATION_TAG,
+    )
+    print(f"[End-to-end] Training history: {end2end_history_path}")
 
 
 def main() -> None:
