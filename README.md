@@ -103,6 +103,14 @@ blur đều được truyền từ đây sang `noise_generator.py`. Đặt `NOIS
 `None` khi train toàn bộ dữ liệu. Mỗi lần chạy `main.py` sẽ train lại hai nhánh
 noisy-captioning, không train lại baseline.
 
+Thời gian từng lời gọi huấn luyện được ghi nối tiếp vào
+`data/processed/training_times.csv` bởi `training_timer.py`. File có thời điểm
+bắt đầu/kết thúc, thời lượng giây và dạng `HH:MM:SS`, trạng thái, run tag và
+phase (`dncnn`, `end2end`, `baseline`). `full_noisy_run` là tổng thời gian của
+luồng noisy, bao gồm cả sinh ảnh nhiễu và lưu artifact; các phase model đo riêng
+lời gọi trainer. Nếu huấn luyện baseline bằng `train_baseline()`, thời gian của
+nó cũng được ghi với run tag `clean`.
+
 Dòng lệnh riêng của `noise_generator.py`, `train_dncnn.py` và
 `train_end2end.py` không còn cần dùng; `main.py` gọi trực tiếp các hàm này.
 

@@ -21,6 +21,7 @@ from split import split_dataset
 from training.train import encode_captions, load_captions, train
 from training.train_dncnn import train_dncnn
 from training.train_end2end import train_end2end
+from training_timer import TrainingTimer
 
 # Adjust experiment settings here; no command-line arguments are required.
 DEGRADATION_MODE = "combined"
@@ -97,21 +98,22 @@ def train_baseline(device: torch.device) -> None:
         pretrained=True,
         freeze_backbone=True,
     ).to(device)
-    history = train(
-        model=model,
-        samples=samples,
-        epochs=EPOCHS,
-        batch_size=BATCH_SIZE,
-        learning_rate=LEARNING_RATE,
-        device=device,
-        weights_path=str(WEIGHTS_PATH),
-        max_length=MAX_LENGTH,
-        val_samples=validation_samples,
-        patience=EARLY_STOPPING_PATIENCE,
-        fine_tune_after_epoch=FINE_TUNE_AFTER_EPOCH,
-        fine_tune_last_n_stages=FINE_TUNE_LAST_N_STAGES,
-        backbone_learning_rate=BACKBONE_LEARNING_RATE,
-    )
+    with TrainingTimer("clean", "baseline", device=device):
+        history = train(
+            model=model,
+            samples=samples,
+            epochs=EPOCHS,
+            batch_size=BATCH_SIZE,
+            learning_rate=LEARNING_RATE,
+            device=device,
+            weights_path=str(WEIGHTS_PATH),
+            max_length=MAX_LENGTH,
+            val_samples=validation_samples,
+            patience=EARLY_STOPPING_PATIENCE,
+            fine_tune_after_epoch=FINE_TUNE_AFTER_EPOCH,
+            fine_tune_last_n_stages=FINE_TUNE_LAST_N_STAGES,
+            backbone_learning_rate=BACKBONE_LEARNING_RATE,
+        )
     history_path = save_history(history, model_name="baseline")
     print(f"[Baseline] Training history: {history_path}")
     print(f"[Baseline] Checkpoint: {WEIGHTS_PATH}")
@@ -141,21 +143,22 @@ def train_noisy_approaches(device: torch.device) -> None:
     )
 
     print("\n[Phương án 1] Huấn luyện DnCNN khử nhiễu")
-    dncnn_history = train_dncnn(
-        train_csv=train_csv,
-        val_csv=validation_csv,
-        clean_images_dir=IMAGES_DIR,
-        noisy_images_dir=noisy_dir,
-        weights_save_path=dncnn_weights_path,
-        noise_level=NOISE_LEVEL,
-        epochs=DNCNN_EPOCHS,
-        batch_size=DNCNN_BATCH_SIZE,
-        learning_rate=DNCNN_LEARNING_RATE,
-        patience=DNCNN_PATIENCE,
-        patch_size=DNCNN_PATCH_SIZE,
-        limit=TRAINING_LIMIT,
-        device=str(device),
-    )
+    with TrainingTimer(DEGRADATION_TAG, "dncnn", device=device):
+        dncnn_history = train_dncnn(
+            train_csv=train_csv,
+            val_csv=validation_csv,
+            clean_images_dir=IMAGES_DIR,
+            noisy_images_dir=noisy_dir,
+            weights_save_path=dncnn_weights_path,
+            noise_level=NOISE_LEVEL,
+            epochs=DNCNN_EPOCHS,
+            batch_size=DNCNN_BATCH_SIZE,
+            learning_rate=DNCNN_LEARNING_RATE,
+            patience=DNCNN_PATIENCE,
+            patch_size=DNCNN_PATCH_SIZE,
+            limit=TRAINING_LIMIT,
+            device=str(device),
+        )
     dncnn_history_path = save_history(
         dncnn_history,
         model_name="dncnn",
@@ -164,24 +167,25 @@ def train_noisy_approaches(device: torch.device) -> None:
     print(f"[DnCNN] Training history: {dncnn_history_path}")
 
     print("\n[Phương án 2] Train captioner trực tiếp trên ảnh nhiễu")
-    end2end_history = train_end2end(
-        noise_level=NOISE_LEVEL,
-        noisy_dir=noisy_dir,
-        save_path=end2end_weights_path,
-        vocab_path=VOCAB_PATH,
-        train_csv=train_csv,
-        val_csv=validation_csv,
-        epochs=END2END_EPOCHS,
-        batch_size=END2END_BATCH_SIZE,
-        lr_decoder=END2END_DECODER_LEARNING_RATE,
-        lr_encoder=END2END_ENCODER_LEARNING_RATE,
-        fine_tune_stages=END2END_FINE_TUNE_STAGES,
-        patience=END2END_PATIENCE,
-        max_length=MAX_LENGTH,
-        limit=TRAINING_LIMIT,
-        seed=RANDOM_SEED,
-        device=device,
-    )
+    with TrainingTimer(DEGRADATION_TAG, "end2end", device=device):
+        end2end_history = train_end2end(
+            noise_level=NOISE_LEVEL,
+            noisy_dir=noisy_dir,
+            save_path=end2end_weights_path,
+            vocab_path=VOCAB_PATH,
+            train_csv=train_csv,
+            val_csv=validation_csv,
+            epochs=END2END_EPOCHS,
+            batch_size=END2END_BATCH_SIZE,
+            lr_decoder=END2END_DECODER_LEARNING_RATE,
+            lr_encoder=END2END_ENCODER_LEARNING_RATE,
+            fine_tune_stages=END2END_FINE_TUNE_STAGES,
+            patience=END2END_PATIENCE,
+            max_length=MAX_LENGTH,
+            limit=TRAINING_LIMIT,
+            seed=RANDOM_SEED,
+            device=device,
+        )
     end2end_history_path = save_history(
         end2end_history,
         model_name="end2end",
@@ -198,7 +202,8 @@ def main() -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Thiết bị: {device}")
 
-    train_noisy_approaches(device)
+    with TrainingTimer(DEGRADATION_TAG, "full_noisy_run", device=device):
+        train_noisy_approaches(device)
 
     print("\nĐã hoàn thành baseline và cả hai phương án noisy-captioning.")
 
