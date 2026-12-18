@@ -83,14 +83,14 @@ python main.py
 
 1. Tạo ảnh nhiễu theo `DEGRADATION_MODE` và các mức trong
    `DEGRADATION_KWARGS`; mặc định chọn 3–6 degradation qua `combined`, lưu tại
-   `data/processed/NoisyImages_{DEGRADATION_MODE}_{NOISE_LEVEL}/`.
+   `data/processed/NoisyImages_{DEGRADATION_TAG}/`.
 2. **Phương án 1:** train DnCNN trên cặp ảnh sạch/nhiễu, lưu
-   `data/processed/dncnn_weights_{DEGRADATION_MODE}_{NOISE_LEVEL}.pt`. Khi inference, ảnh nhiễu qua DnCNN rồi
+   `data/processed/dncnn_weights_{DEGRADATION_TAG}.pt`. Khi inference, ảnh nhiễu qua DnCNN rồi
    captioner baseline sinh caption.
 3. **Phương án 2:** khởi tạo captioner mới, dùng CNN pretrained trên ImageNet,
    rồi train trực tiếp trên ảnh nhiễu (mở khóa các stage cuối ResNet-18);
    checkpoint được lưu tại
-   `data/processed/end2end_caption_weights_{DEGRADATION_MODE}_{NOISE_LEVEL}.pt`.
+   `data/processed/end2end_caption_weights_{DEGRADATION_TAG}.pt`.
 
 Chế độ và các mức nhiễu được tập trung ở đầu `main.py`:
 `DEGRADATION_MODE`, `NOISE_LEVEL` và `DEGRADATION_KWARGS`. Mặc định
@@ -102,6 +102,11 @@ blur đều được truyền từ đây sang `noise_generator.py`. Đặt `NOIS
 `TRAINING_LIMIT` thành số nguyên nhỏ để chạy thử nhanh; để
 `None` khi train toàn bộ dữ liệu. Mỗi lần chạy `main.py` sẽ train lại hai nhánh
 noisy-captioning, không train lại baseline.
+
+`DEGRADATION_TAG` bao gồm phiên bản của lần thử để ảnh, checkpoint và history
+của run mới không ghi đè artifact cũ. Sau khi train `combined_random_v2`, chạy
+evaluation tương ứng bằng `python evaluation\benchmark_combined.py`; output
+mặc định nằm ở `data/processed/eval_results_combined_v2/`.
 
 Thời gian từng lời gọi huấn luyện được ghi nối tiếp vào
 `data/processed/training_times.csv` bởi `training_timer.py`. File có thời điểm
@@ -116,7 +121,8 @@ Dòng lệnh riêng của `noise_generator.py`, `train_dncnn.py` và
 
 ## Benchmark
 
-`evaluation/benchmark.v7.py` là phiên bản benchmark cuối. Chạy từ thư mục gốc
+`evaluation/benchmark.v7.py` là benchmark Gaussian theo sigma. Với run
+`combined_random`, dùng `evaluation/benchmark_combined.py`. Chạy từ thư mục gốc
 để so sánh captioner baseline chạy trực tiếp trên ảnh nhiễu, DnCNN + baseline
 và captioner end-to-end tại các mức sigma được chỉ định:
 
@@ -143,9 +149,9 @@ Baseline checkpoint là bắt buộc; cần có checkpoint DnCNN và end-to-end 
 latency, PSNR/SSIM theo sigma. Để so sánh đủ ba nhánh, cần có checkpoint tương
 ứng; nhánh DnCNN hoặc end-to-end bị bỏ qua nếu thiếu checkpoint tương ứng.
 
-`benchmark.v7.py` hiện vẫn tạo nhiễu Gaussian theo `--sigmas` và tìm checkpoint
-theo tên sigma; nó chưa đánh giá được checkpoint `combined_random` do `main.py`
-tạo.
+`benchmark_combined.py` đọc ảnh nhiễu và checkpoint theo `--tag`, sau đó ghi
+report riêng theo output directory. `benchmark.v7.py` dành cho các checkpoint
+Gaussian cũ, không dùng để đánh giá `combined_random`.
 
 Benchmark dùng `test.csv`; không dùng kết quả test để chọn checkpoint hay điều
 chỉnh quá trình train. Các file benchmark khác không được mô tả riêng ở đây;
