@@ -29,9 +29,9 @@ _spec.loader.exec_module(v7)
 
 def parse_args():
     p = argparse.ArgumentParser()
-    p.add_argument("--tag", default="combined_random_v2")
+    p.add_argument("--tag", default="combined_random_v3")
     p.add_argument("--test_csv", default=str(PROCESSED_DATA_DIR / "test.csv"))
-    p.add_argument("--output_dir", default=str(PROCESSED_DATA_DIR / "eval_results_combined_v2"))
+    p.add_argument("--output_dir", default=str(PROCESSED_DATA_DIR / "eval_results_combined_v3"))
     p.add_argument("--limit", type=int, default=None, help="evaluate only the first N test images")
     return p.parse_args()
 

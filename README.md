@@ -104,9 +104,12 @@ blur đều được truyền từ đây sang `noise_generator.py`. Đặt `NOIS
 noisy-captioning, không train lại baseline.
 
 `DEGRADATION_TAG` bao gồm phiên bản của lần thử để ảnh, checkpoint và history
-của run mới không ghi đè artifact cũ. Sau khi train `combined_random_v2`, chạy
-evaluation tương ứng bằng `python evaluation\benchmark_combined.py`; output
-mặc định nằm ở `data/processed/eval_results_combined_v2/`.
+của run mới không ghi đè artifact cũ. Cấu hình hiện tại là `combined_random_v3`.
+Sau khi train, chạy evaluation tương ứng bằng
+`python evaluation\benchmark_combined.py`; output mặc định nằm ở
+`data/processed/eval_results_combined_v3/`.
+Ở v3, decoder learning rate end-to-end là `5e-5`; encoder learning rate,
+20 epoch tối đa, patience 5 và các tham số DnCNN được giữ như v2.
 
 Thời gian từng lời gọi huấn luyện được ghi nối tiếp vào
 `data/processed/training_times.csv` bởi `training_timer.py`. File có thời điểm
@@ -122,7 +125,7 @@ Dòng lệnh riêng của `noise_generator.py`, `train_dncnn.py` và
 ## Benchmark
 
 `evaluation/benchmark.v7.py` là benchmark Gaussian theo sigma. Với run
-`combined_random`, dùng `evaluation/benchmark_combined.py`. Chạy từ thư mục gốc
+`combined_random_v3`, dùng `evaluation/benchmark_combined.py`. Chạy từ thư mục gốc
 để so sánh captioner baseline chạy trực tiếp trên ảnh nhiễu, DnCNN + baseline
 và captioner end-to-end tại các mức sigma được chỉ định:
 

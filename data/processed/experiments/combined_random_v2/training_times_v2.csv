@@ -1,0 +1,7 @@
+﻿"run_tag","phase","started_at","ended_at","duration_seconds","duration_hms","status","error_type"
+"combined_random_v2","full_noisy_run","2026-12-18T13:14:24+07:00","2026-12-18T13:14:24+07:00","0.410","00:00:00","failed","RuntimeError"
+"combined_random_v2","dncnn","2026-12-18T13:37:39+07:00","2026-12-18T13:37:41+07:00","1.745","00:00:01","failed","OutOfMemoryError"
+"combined_random_v2","full_noisy_run","2026-12-18T13:17:06+07:00","2026-12-18T13:37:41+07:00","1235.000","00:20:34","failed","OutOfMemoryError"
+"combined_random_v2","dncnn","2026-12-18T19:07:43+07:00","2026-12-18T19:44:51+07:00","2227.845","00:37:07","completed",""
+"combined_random_v2","end2end","2026-12-18T19:44:51+07:00","2026-12-19T01:33:43+07:00","20931.669","05:48:51","completed",""
+"combined_random_v2","full_noisy_run","2026-12-18T18:52:51+07:00","2026-12-19T01:33:43+07:00","24052.124","06:40:52","completed",""
